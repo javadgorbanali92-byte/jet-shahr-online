@@ -1,1 +1,134 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#17251f"><title>جیت‌شهر آنلاین</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#315b40;font-family:Tahoma,Arial,sans-serif;touch-action:none;user-select:none}
+canvas#game{display:block;width:100vw;height:100vh}
+#hud{position:fixed;inset:0;pointer-events:none}
+#minimap{position:absolute;top:10px;left:10px;width:154px;height:116px;border:2px solid #e8f4e8;border-radius:11px;background:#17251feF;box-shadow:0 3px 14px #0008}
+#status{position:absolute;top:10px;right:10px;padding:8px 11px;background:#14221ddd;border:1px solid #ffffff44;border-radius:10px;color:#fff;font-size:12px;direction:rtl}
+#controls{position:absolute;bottom:max(18px,env(safe-area-inset-bottom));left:18px;right:18px;display:flex;align-items:end;justify-content:space-between;direction:ltr}
+#stick{width:128px;height:128px;border-radius:50%;background:#10241d77;border:2px solid #ffffffaa;position:relative;pointer-events:auto;touch-action:none;box-shadow:0 3px 12px #0005}
+#knob{position:absolute;width:52px;height:52px;left:36px;top:36px;border-radius:50%;background:#e8f2e8dd;border:2px solid white;box-shadow:0 2px 8px #0005}
+.buttons{display:flex;gap:12px;pointer-events:auto;direction:rtl}
+button{width:70px;height:70px;border-radius:50%;border:2px solid #ffffffcc;background:#183c34eF;color:#fff;font-size:14px;font-weight:bold;box-shadow:0 3px 12px #0006;touch-action:none}
+button:active{background:#397d69}
+#tip{position:absolute;bottom:158px;left:12px;color:#fff;font-size:11px;text-shadow:0 1px 3px #000;direction:rtl}
+@media(max-width:390px){#minimap{width:130px;height:98px}#stick{width:112px;height:112px}#knob{left:30px;top:30px}button{width:62px;height:62px}}
+</style></head>
+<body>
+<canvas id="game"></canvas>
+<div id="hud">
+ <canvas id="minimap" width="308" height="232"></canvas>
+ <div id="status">در حال اتصال به شهر…</div>
+ <div id="tip">جوی‌استیک: حرکت · پرش · نشستن</div>
+ <div id="controls">
+  <div id="stick"><div id="knob"></div></div>
+  <div class="buttons"><button id="jump">پرش</button><button id="sit">نشستن</button></div>
+ </div>
+</div>
+<script>
+(() => {
+"use strict";
+const SERVER = "wss://jet-shahr-online.onrender.com/game";
+const WORLD = {width:3200,height:2400};
+const canvas=document.getElementById("game"),ctx=canvas.getContext("2d");
+const mini=document.getElementById("minimap"),m=mini.getContext("2d");
+let W=innerWidth,H=innerHeight,dpr=1,camX=0,camY=0,last=0;
+function resize(){dpr=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;canvas.width=W*dpr;canvas.height=H*dpr;ctx.setTransform(dpr,0,0,dpr,0,0)}
+addEventListener("resize",resize);resize();
 
+const player={id:null,name:"بازیکن",x:1600,y:1200,sit:false,jump:0};
+const others=new Map();let socket=null,connected=false,retryTimer=null;
+const statusEl=document.getElementById("status");
+function setStatus(s){statusEl.textContent=s}
+function send(obj){if(socket&&socket.readyState===WebSocket.OPEN)socket.send(JSON.stringify(obj))}
+function connect(){
+ clearTimeout(retryTimer);setStatus("در حال اتصال به سرور…");
+ try{
+  socket=new WebSocket(SERVER);
+  socket.onopen=()=>{connected=true;setStatus("آنلاین · در حال ورود…")};
+  socket.onmessage=(ev)=>{
+   let d;try{d=JSON.parse(ev.data)}catch{return}
+   if(d.type==="welcome"){
+    player.id=d.id;
+    if(d.world){WORLD.width=d.world.width;WORLD.height=d.world.height}
+    others.clear();(d.players||[]).forEach(p=>{if(p.id!==player.id)others.set(p.id,p)});
+    send({type:"join",name:player.name});setStatus("آنلاین · "+(others.size+1)+" بازیکن");
+   }else if(d.type==="player_join"&&d.player){if(d.player.id!==player.id)others.set(d.player.id,d.player)}
+   else if(d.type==="player_update"&&d.player){if(d.player.id!==player.id)others.set(d.player.id,d.player)}
+   else if(d.type==="player_leave"){others.delete(d.id)}
+   updateStatus();
+  };
+  socket.onclose=()=>{connected=false;setStatus("اتصال قطع شد · تلاش دوباره…");retryTimer=setTimeout(connect,3000)};
+  socket.onerror=()=>{setStatus("خطا در اتصال · تلاش دوباره…")};
+ }catch{setStatus("اتصال ناموفق · تلاش دوباره…");retryTimer=setTimeout(connect,3000)}
+}
+function updateStatus(){if(connected)setStatus("آنلاین · "+(others.size+1)+" بازیکن")}
+connect();
+
+let axis={x:0,y:0},stick=document.getElementById("stick"),knob=document.getElementById("knob"),drag=false;
+function moveStick(e){const r=stick.getBoundingClientRect();let dx=e.clientX-(r.left+r.width/2),dy=e.clientY-(r.top+r.height/2),len=Math.hypot(dx,dy),max=39;if(len>max){dx=dx/len*max;dy=dy/len*max}axis.x=dx/max;axis.y=dy/max;knob.style.transform=`translate(${dx}px,${dy}px)`}
+stick.addEventListener("pointerdown",e=>{drag=true;stick.setPointerCapture(e.pointerId);moveStick(e)});
+stick.addEventListener("pointermove",e=>{if(drag)moveStick(e)});
+function release(){drag=false;axis.x=axis.y=0;knob.style.transform="translate(0,0)"}
+stick.addEventListener("pointerup",release);stick.addEventListener("pointercancel",release);
+document.getElementById("jump").addEventListener("pointerdown",e=>{e.preventDefault();if(player.jump<=0)player.jump=22});
+const sitBtn=document.getElementById("sit");
+sitBtn.addEventListener("pointerdown",e=>{e.preventDefault();player.sit=!player.sit;sitBtn.textContent=player.sit?"بلندشو":"نشستن";send({type:"move",x:player.x,y:player.y,sit:player.sit})});
+addEventListener("keydown",e=>{if(e.key===" "&&player.jump<=0)player.jump=22;if(e.key==="Shift"){player.sit=true}});
+addEventListener("keyup",e=>{if(e.key==="Shift")player.sit=false});
+
+const roads=[];
+for(let x=0;x<WORLD.width;x+=400)roads.push({x:x-48,y:0,w:96,h:WORLD.height});
+for(let y=0;y<WORLD.height;y+=320)roads.push({x:0,y:y-48,w:WORLD.width,h:96});
+const buildings=[];
+for(let row=0;row<7;row++)for(let col=0;col<7;col++){
+ const x=105+col*440+(row%2)*18,y=105+row*320;
+ if(x<WORLD.width-190&&y<WORLD.height-180)buildings.push({x,y,w:125+(col%3)*22,h:112+(row%3)*18,c:["#b87955","#9babb0","#c5a66b","#7e91ad","#a77e9c"][(row+col)%5]});
+}
+const parks=[{x:500,y:500,w:210,h:150},{x:2050,y:1450,w:230,h:170},{x:1050,y:1850,w:200,h:130},{x:2500,y:400,w:190,h:150}];
+function box(x,y,w,h,color){ctx.fillStyle=color;ctx.fillRect(x-camX,y-camY,w,h)}
+function drawWorld(){
+ ctx.fillStyle="#4c8959";ctx.fillRect(0,0,W,H);
+ for(const r of roads)box(r.x,r.y,r.w,r.h,"#555e61");
+ ctx.save();ctx.strokeStyle="#d8d1a2";ctx.lineWidth=2;ctx.setLineDash([17,17]);
+ for(const r of roads){ctx.beginPath();if(r.w<r.h){ctx.moveTo(r.x+r.w/2-camX,-camY);ctx.lineTo(r.x+r.w/2-camX,WORLD.height-camY)}else{ctx.moveTo(-camX,r.y+r.h/2-camY);ctx.lineTo(WORLD.width-camX,r.y+r.h/2-camY)}ctx.stroke()}ctx.restore();
+ for(const p of parks){box(p.x,p.y,p.w,p.h,"#347449");for(let i=0;i<8;i++){ctx.fillStyle="#245c3b";ctx.beginPath();ctx.arc(p.x-camX+18+(i%4)*48,p.y-camY+25+Math.floor(i/4)*75,13,0,Math.PI*2);ctx.fill()}}
+ for(const b of buildings){box(b.x+7,b.y+9,b.w,b.h,"#263a30");box(b.x,b.y,b.w,b.h,b.c);box(b.x+7,b.y+7,b.w-14,9,"#ffffff55");ctx.fillStyle="#e4d7a7";for(let xx=0;xx<Math.floor(b.w/28);xx++)for(let yy=0;yy<Math.floor(b.h/30);yy++)ctx.fillRect(b.x-camX+14+xx*28,b.y-camY+25+yy*30,10,12)}
+}
+function drawPerson(x,y,sit,jump,color,name,isMe=false){
+ const sx=x-camX,sy=y-camY;
+ if(sx<-40||sx>W+40||sy<-50||sy>H+50)return;
+ ctx.fillStyle="#15251e88";ctx.beginPath();ctx.ellipse(sx,sy+10,13,7,0,0,Math.PI*2);ctx.fill();
+ ctx.fillStyle="#e9bd91";ctx.beginPath();ctx.arc(sx,sy-7-jump,10,0,Math.PI*2);ctx.fill();
+ ctx.fillStyle=color;ctx.fillRect(sx-9,sy+2-jump,18,sit?10:21);
+ ctx.fillStyle="#17251f";ctx.font="11px Tahoma";ctx.textAlign="center";ctx.fillText(name||"بازیکن",sx,sy-24-jump);
+}
+function drawMini(){
+ m.clearRect(0,0,308,232);m.fillStyle="#4c8959";m.fillRect(0,0,308,232);m.fillStyle="#555e61";
+ for(let x=0;x<WORLD.width;x+=400)m.fillRect(x/WORLD.width*308-5,0,10,232);
+ for(let y=0;y<WORLD.height;y+=320)m.fillRect(0,y/WORLD.height*232-5,308,10);
+ m.fillStyle="#c6a477";for(const b of buildings)m.fillRect(b.x/WORLD.width*308,b.y/WORLD.height*232,Math.max(3,b.w/WORLD.width*308),Math.max(3,b.h/WORLD.height*232));
+ m.fillStyle="#42e5ff";m.beginPath();m.arc(player.x/WORLD.width*308,player.y/WORLD.height*232,5,0,7);m.fill();
+ m.fillStyle="#ffdf72";for(const p of others.values()){m.beginPath();m.arc(p.x/WORLD.width*308,p.y/WORLD.height*232,3,0,7);m.fill()}
+}
+function frame(t){
+ const dt=Math.min((t-last)/16.67||1,2);last=t;
+ const speed=player.sit?1.55:3.0;
+ player.x=Math.max(15,Math.min(WORLD.width-15,player.x+axis.x*speed*dt));
+ player.y=Math.max(15,Math.min(WORLD.height-15,player.y+axis.y*speed*dt));
+ if(player.jump>0)player.jump=Math.max(0,player.jump-1.25*dt);
+ camX=Math.max(0,Math.min(WORLD.width-W,player.x-W/2));camY=Math.max(0,Math.min(WORLD.height-H,player.y-H/2));
+ drawWorld();
+ for(const p of others.values())drawPerson(p.x,p.y,p.sit,0,"#d64c4c",p.name);
+ drawPerson(player.x,player.y,player.sit,player.jump,"#2879d0",player.name,true);
+ drawMini();
+ if(connected&&player.id)send({type:"move",x:player.x,y:player.y,sit:player.sit});
+ requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+})();
+</script></body></html>
